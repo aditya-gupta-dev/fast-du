@@ -1,0 +1,15 @@
+[build]
+# target-cpu=native lets LLVM use every ISA extension the *build* machine has
+# (AVX2/AVX-512/BMI2/etc.) and enables better instruction scheduling.
+# NOTE: the resulting binary is only guaranteed to run on machines with an
+# equal-or-newer microarchitecture. Do not ship this binary to other hosts;
+# rebuild there, or drop this file and pass a specific -C target-cpu=<x>
+# for a portable-but-still-tuned build.
+rustflags = [
+    "-C", "target-cpu=native",
+]
+# PGO instrumentation/use flags are NOT baked in here because they must
+# change between the two build passes. They're passed via RUSTFLAGS in the
+# README's PGO recipe instead ([profile.pgo-gen]/[profile.pgo-use] above in
+# Cargo.toml exist only so cargo keeps their build artifacts in separate
+# target/ subdirectories).

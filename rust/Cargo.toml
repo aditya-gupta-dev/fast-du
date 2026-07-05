@@ -1,0 +1,32 @@
+[package]
+name = "rust"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+
+[[bin]]
+name = "fastdu"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+crossbeam-deque = "0.8"
+num_cpus = "1.16"
+
+# Strongest release profile: fat LTO, single codegen unit, panic=abort
+# (no unwinding tables to walk, smaller/faster binary), max opt level.
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+overflow-checks = false
+debug-assertions = false
+
+# A separate profile for PGO instrumentation builds (see README).
+[profile.pgo-gen]
+inherits = "release"
+
+[profile.pgo-use]
+inherits = "release"
