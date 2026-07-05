@@ -43,11 +43,13 @@
 //     CPU's own hardware prefetcher have to do this work unassisted.
 //
 // Build: see README.md / Makefile. Summary:
-//   CGO_ENABLED=0 go build -ldflags="-s -w" -gcflags="-B" -o fastdu fastdu.go
+//
+//	CGO_ENABLED=0 go build -ldflags="-s -w" -gcflags="-B" -o fastdu fastdu.go
 //
 // Run (GC mode is controlled by env vars the Go runtime reads natively, no
 // rebuild required — see README.md for the three modes):
-//   ./fastdu -path /some/dir -threads 8
+//
+//	./fastdu -path /some/dir -threads 8
 package main
 
 import (
@@ -65,37 +67,28 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ---------------------------------------------------------------------------
-// Lock-free work-stealing deque (Chase-Lev). Go's sync/atomic operations are
-// sequentially consistent (per the Go memory model as of Go 1.19), so unlike
-// the C++ version there's no separate acquire/release tuning available —
-// this is the straightforward, always-correct translation of the algorithm.
-// ---------------------------------------------------------------------------
-
-const dequeCapacity = 4096 // must be power of two
+const dequeCapacity = 4096
 const dequeMask = dequeCapacity - 1
 
 type deque struct {
 	top    atomic.Int64
-	_pad0  [56]byte // cache-line pad: top and bottom must not share a line
+	_pad0  [56]byte
 	bottom atomic.Int64
 	_pad1  [56]byte
 	buf    [dequeCapacity]atomic.Int64
 }
 
-// push: owner goroutine only.
 func (q *deque) push(item int64) bool {
 	b := q.bottom.Load()
 	t := q.top.Load()
 	if b-t >= dequeCapacity {
-		return false // full; caller falls back to overflow stack
+		return false
 	}
 	q.buf[b&dequeMask].Store(item)
 	q.bottom.Store(b + 1)
 	return true
 }
 
-// pop: owner goroutine only. LIFO.
 func (q *deque) pop() (int64, bool) {
 	b := q.bottom.Load() - 1
 	q.bottom.Store(b)
@@ -116,7 +109,6 @@ func (q *deque) pop() (int64, bool) {
 	return out, true
 }
 
-// steal: any goroutine. FIFO.
 func (q *deque) steal() (int64, bool) {
 	t := q.top.Load()
 	b := q.bottom.Load()
@@ -125,17 +117,10 @@ func (q *deque) steal() (int64, bool) {
 	}
 	out := q.buf[t&dequeMask].Load()
 	if !q.top.CompareAndSwap(t, t+1) {
-		return 0, false // lost the race to another thief
+		return 0, false
 	}
 	return out, true
 }
-
-// ---------------------------------------------------------------------------
-// Raw syscall wrappers using a caller-supplied, already NUL-terminated name
-// pointer taken directly from the getdents64 buffer — no per-call
-// allocation, unlike unix.Openat/unix.Statx which take a Go string and
-// allocate a fresh NUL-terminated copy every time via BytePtrFromString.
-// ---------------------------------------------------------------------------
 
 func rawOpenat(dirfd int, namePtr unsafe.Pointer, flags int) (int, error) {
 	fd, _, errno := unix.Syscall6(uintptr(unix.SYS_OPENAT),
@@ -170,15 +155,10 @@ const (
 	atSymlinkNofollow = 0x100
 	atStatxSyncAsStat = 0x0000
 
-	sIFmt = 0170000
+	sIFmt  = 0170000
 	sIFDIR = 0040000
 	sIFREG = 0100000
 )
-
-// ---------------------------------------------------------------------------
-// Per-worker state. Padded to reduce false sharing between adjacent workers
-// in the workers slice (see the caveat in the file header about alignment).
-// ---------------------------------------------------------------------------
 
 type worker struct {
 	dq            deque
@@ -187,15 +167,15 @@ type worker struct {
 	fileCount     uint64
 	dirCount      uint64
 	errCount      uint64
-	getdentsBuf   [1 << 16]byte // reused across every getdents64 call this worker makes
+	getdentsBuf   [1 << 16]byte
 	_pad          [24]byte
 }
 
 var (
-	workers      []*worker
-	outstanding  atomic.Int64
-	overflowMu   sync.Mutex
-	overflowFDs  []int
+	workers     []*worker
+	outstanding atomic.Int64
+	overflowMu  sync.Mutex
+	overflowFDs []int
 )
 
 func submitDirTask(w *worker, fd int) {
@@ -218,7 +198,6 @@ func takeOverflow() (int, bool) {
 	return fd, true
 }
 
-// processDirectory consumes and closes dirfd.
 func processDirectory(w *worker, dirfd int) {
 	buf := w.getdentsBuf[:]
 
@@ -237,20 +216,10 @@ func processDirectory(w *worker, dirfd int) {
 
 		pos := 0
 		for pos < n {
-			// linux_dirent64 layout (little-endian, as on all realistically
-			// relevant Linux targets — amd64/arm64):
-			//   d_ino    uint64  offset 0
-			//   d_off    int64   offset 8
-			//   d_reclen uint16  offset 16
-			//   d_type   uint8   offset 18
-			//   d_name   []byte  offset 19, NUL-terminated by the kernel
 			reclen := int(binary.LittleEndian.Uint16(buf[pos+16 : pos+18]))
 			dtype := buf[pos+18]
 			nameOff := pos + 19
 
-			// Find the NUL terminator to know the name length (needed only
-			// for the "." / ".." check — openat/statx use the pointer
-			// as-is since the kernel guarantees NUL termination).
 			nameEnd := nameOff
 			for nameEnd < pos+reclen && buf[nameEnd] != 0 {
 				nameEnd++
@@ -286,11 +255,7 @@ func processDirectory(w *worker, dirfd int) {
 					w.errCount++
 				}
 			case dtLnk:
-				// not followed, not counted — see README semantics section
 			default:
-				// DT_UNKNOWN: filesystem didn't populate d_type (some
-				// FUSE/overlay configurations). Fall back to statx for the
-				// real type.
 				var sx unix.Statx_t
 				if rawStatx(dirfd, namePtr, atSymlinkNofollow|atStatxSyncAsStat,
 					statxTypeMask|statxModeMask|statxSizeMask|statxBlocksMask, &sx) == nil {
@@ -322,7 +287,7 @@ func processDirectory(w *worker, dirfd int) {
 }
 
 func workerLoop(id int, numWorkers int) {
-	runtime.LockOSThread() // required before SchedSetaffinity to pin *this* thread
+	runtime.LockOSThread()
 	w := workers[id]
 	misses := 0
 
@@ -363,7 +328,7 @@ func pinToCPU(cpu int) {
 	var set unix.CPUSet
 	set.Zero()
 	set.Set(cpu)
-	_ = unix.SchedSetaffinity(0, &set) // best-effort; ignore failure (e.g. restricted cgroup)
+	_ = unix.SchedSetaffinity(0, &set)
 }
 
 func allowedCPUs() []int {
@@ -413,7 +378,6 @@ func main() {
 		debug.SetGCPercent(-1)
 		debug.SetMemoryLimit(*memLimitMB * 1024 * 1024)
 	case "default":
-		// leave GOGC env var (or its 100 default) in effect
 	default:
 		fmt.Fprintf(os.Stderr, "fastdu: unknown -gcmode %q (want default|off|limited)\n", *gcMode)
 		os.Exit(2)
